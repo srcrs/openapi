@@ -4,9 +4,10 @@ use std::{path::PathBuf, sync::Arc};
 
 use clap::Parser;
 use longport::{Config, QuoteContext, TradeContext};
-use poem::{EndpointExt, Route, Server, listener::TcpListener, middleware::Cors};
-use poem_mcpserver::{McpServer, stdio::stdio, streamable_http};
+use rmcp::transport::{stdio, streamable_http_server::{StreamableHttpServerConfig, StreamableHttpService, session::local::LocalSessionManager}};
 use server::Longport;
+use tokio_util::sync::CancellationToken;
+use tower_http::cors::CorsLayer;
 use tracing_appender::rolling::{RollingFileAppender, Rotation};
 
 #[derive(Parser)]
@@ -53,22 +54,37 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if !cli.http {
         tracing::info!("Starting MCP server with stdio transport");
         let server = create_mcp_server(quote_context, trade_context, readonly);
-        stdio(server).await?;
+        let service = server.serve(stdio()).await.inspect_err(|e| {
+            tracing::error!("serving error: {:?}", e);
+        })?;
+        service.waiting().await?;
     } else {
         tracing::info!(
             "Starting MCP server with Streamable-HTTP transport, listening on {}",
             cli.bind
         );
-        let listener = TcpListener::bind(&cli.bind);
-        let app = Route::new()
-            .at(
-                "/",
-                streamable_http::endpoint(move |_| {
-                    create_mcp_server(quote_context.clone(), trade_context.clone(), readonly)
-                }),
-            )
-            .with(Cors::new());
-        Server::new(listener).run(app).await?;
+        
+        let ct = CancellationToken::new();
+        let service = StreamableHttpService::new(
+            move || Ok(create_mcp_server(quote_context.clone(), trade_context.clone(), readonly)),
+            LocalSessionManager::default().into(),
+            StreamableHttpServerConfig {
+                cancellation_token: ct.child_token(),
+                ..Default::default()
+            },
+        );
+
+        let router = axum::Router::new()
+            .nest_service("/", service)
+            .layer(CorsLayer::permissive());
+        
+        let tcp_listener = tokio::net::TcpListener::bind(&cli.bind).await?;
+        axum::serve(tcp_listener, router)
+            .with_graceful_shutdown(async move {
+                tokio::signal::ctrl_c().await.unwrap();
+                ct.cancel();
+            })
+            .await?;
     }
 
     Ok(())
@@ -78,10 +94,6 @@ fn create_mcp_server(
     quote_context: QuoteContext,
     trade_context: TradeContext,
     readonly: bool,
-) -> McpServer<Longport> {
-    let mut server = McpServer::new().tools(Longport::new(quote_context, trade_context));
-    if readonly {
-        server = server.disable_tools(["submit_order"]);
-    }
-    server
+) -> Longport {
+    Longport::new(quote_context, trade_context, readonly)
 }

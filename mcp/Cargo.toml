@@ -6,8 +6,19 @@ edition.workspace = true
 [dependencies]
 longport.workspace = true
 
-poem-mcpserver = { workspace = true, features = ["streamable-http"] }
-poem = { workspace = true, features = ["sse"] }
+# 官方Rust MCP SDK
+rmcp = { version = "0.8.0", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
+# 或者使用开发版本
+# rmcp = { git = "https://github.com/modelcontextprotocol/rust-sdk", branch = "main", features = ["server", "macros", "transport-io", "transport-streamable-http-server"] }
+
+# HTTP传输相关依赖
+axum = { version = "0.8", features = ["macros"] }
+tower-http = { version = "0.6", features = ["cors"] }
+hyper = { version = "1" }
+hyper-util = { version = "0", features = ["server"] }
+tokio-util = "0.7"
+
+# 保留的依赖
 serde = { workspace = true, features = ["derive"] }
 schemars = { workspace = true, features = ["rust_decimal1"] }
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "sync"] }
